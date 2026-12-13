@@ -1,0 +1,10 @@
+# Local household financial data and credentials
+/data/
+*.db
+*.db-shm
+*.db-wal
+__pycache__/
+.pytest_cache/
+*.pyc
+.env
+responsive-*.png
