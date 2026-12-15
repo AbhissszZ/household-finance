@@ -8,3 +8,4 @@ __pycache__/
 *.pyc
 .env
 responsive-*.png
+.DS_Store
