@@ -1,80 +1,52 @@
-# HomeLedger — household expense and investment manager
+# HomeLedger
 
-A lightweight, responsive two-person household finance app for laptop and mobile browsers. Built with Python's standard library, SQLite, and plain HTML/CSS/JavaScript. No frontend build, Node.js, paid service, or cloud account is required.
-
-## Quick start in VSCodium
-
-1. Install **Python 3.10 or newer**, then open this `household-finance` folder in **VSCodium**.
-2. Open **Terminal → New Terminal**.
-3. Run:
-
-   ```bash
-   python3 app.py
-   ```
-
-   On Windows, use `py app.py` or `python app.py` if `python3` is not available.
-4. Visit **http://127.0.0.1:8765** in your laptop browser.
-5. On first launch, create two household accounts (husband and wife), each with their own **login ID** and **password** (minimum 10 characters). Sign in with either account. Both partners work on the **same household ledger**.
-6. Stop the server with **Ctrl+C**. Your data remains in `data/household.db`.
-
-**No demo passwords are preconfigured.** You set both passwords yourself the first time you start the app. Protect your SQLite data file and back it up regularly. Losing both passwords currently requires manual account recovery; there is no password-reset interface in this version.
+Local-first shared household finance application using Python's standard library, SQLite, HTML, CSS and JavaScript.
 
 ## Features
 
-- **Overview:** monthly income, expenses, savings transfers, unallocated cash flow, category share, and recent activity.
-- **Transactions:** add, edit, delete and categorize entries as income, expense or money set aside; filter by month and type; export *all* transactions to CSV. Up to 100 transactions display per page.
-- **Reports:** twelve months of cash flow and top spending categories.
-- **Savings & investments:** separate manual asset register for bank savings, fixed deposits, mutual funds, stocks, PPF/EPF, gold, and other assets; assign each to husband, wife, or jointly; update current values and see absolute gains/losses.
-- **SIP calculator:** experiment with monthly investment, return assumptions and investment duration; monthly compounding with deposits at the end of each month; does not include taxes, fees, or inflation. Projections are illustrative, never guaranteed.
-- **Multi-user access:** separate sign-ins, shared data, password hashing with PBKDF2-SHA256, session cookies and CSRF protection.
-- **Responsive UI:** side navigation on laptop; tap-to-open drawer on mobile; cards and charts reflow; wide tables scroll horizontally on narrow devices. No third-party fonts, trackers or frontend CDNs.
+- Shared two-partner household accounts
+- Income, expense and savings transactions
+- Savings and investment tracking
+- Monthly reports and CSV export
+- Regular SIP and annual step-up SIP projections, including year-wise drill-down
+- Shared password vault with browser-side AES-256-GCM encryption
 
-**Cash-flow interpretation:** `available = income − expenses − savings transfers`. A savings transfer is not classified as an expense. The investment register is maintained separately; updating it does not automatically create a transaction, and adding a transfer does not automatically update an asset. The portfolio value is a *snapshot*, not a performance history. The app does not connect to banks, fetch market prices, calculate taxes, or import broker feeds.
+## Run
 
-## Testing
-
-Run the automated API tests with optional `pytest`:
+Requires Python 3.9+; no third-party Python packages are required.
 
 ```bash
-python3 -m pytest -q tests
+python3 app.py
 ```
 
-Tests use a temporary database and cover initial household setup, two independent logins, shared ledger, CSRF, accounting totals, CSV export, asset changes, and validation. The application itself needs only Python.
+Open <http://127.0.0.1:8765>. The first visit guides you through creating the two household accounts.
 
-## Use on a mobile device on the same Wi-Fi
-
-For local testing, you can bind to the machine's LAN address:
+Optional settings:
 
 ```bash
 python3 app.py --host 0.0.0.0 --port 8765
+HOMELEDGER_DB=/absolute/path/household.db python3 app.py
 ```
 
-Find your computer's private IP address, then open `http://YOUR-LAN-IP:8765` on your phone while it is connected to the same trusted Wi-Fi. You may need a local firewall rule. **This is for short-lived testing on a trusted network only**, because local HTTP is unencrypted. Do not expose this development server to the public internet or forward your router port.
+Do not expose the application directly to the public internet. Use HTTPS through a properly configured reverse proxy, restrict network access, and maintain encrypted backups of the finance database.
 
-## Later server hosting
+## Existing database compatibility
 
-The app uses a file-based SQLite database and can run on a small Linux server. For a **private** deployment, place it behind an HTTPS reverse proxy with authentication and/or VPN, use secure cookies (`HOMELEDGER_HTTPS=1`), and configure service management, firewall access, regular database backups and system updates. Run a single app process (threads are supported), keep the database on persistent private storage, and replace the development HTTP layer with a properly hardened production serving stack before internet exposure. **This built-in HTTP server is intended for local testing, not hardened public hosting**; production deployment needs additional security hardening, monitoring, and recovery controls.
+The application creates the vault tables with `CREATE TABLE IF NOT EXISTS` during startup. Existing users, transactions and investments are not rewritten. Back up `data/household.db` before upgrading.
 
-Environment options:
+## Private vault security notes
 
-- `HOMELEDGER_DB` – alternate absolute SQLite database file path.
-- `HOMELEDGER_HTTPS=1` – mark session cookies `Secure` when behind a correctly configured HTTPS reverse proxy.
-- `--host` and `--port` – bind address and port, default `127.0.0.1:8765`.
+- The vault master password is distinct from the HomeLedger login passwords.
+- The master password is never sent to the Python server.
+- The browser derives a 256-bit AES key using PBKDF2-HMAC-SHA-256 (600,000 iterations) and a random per-vault salt. Each encrypted record uses AES-256-GCM with a fresh random 96-bit IV.
+- The server stores only the salt, encrypted verifier, IVs and ciphertext. Credential fields are encrypted in the browser before API submission.
+- The same shared master password is used by both partners on each device.
+- The vault locks after five minutes without activity and when the user manually locks it. Logging out also removes the in-memory key when the page is refreshed/closed; manually lock before leaving a still-open session.
+- There is no recovery mechanism. If the master password is lost, the encrypted entries cannot be decrypted. Reset Vault permanently deletes the encrypted entries and vault metadata so a new vault can be created.
+- A wrong password does **not** automatically erase data. Automatically deleting after a failed unlock would let anyone who can reach the login session destroy the household vault.
+- This is a practical first implementation, not a third-party audited password manager. Do not store card CVVs, banking PINs, OTP seeds, or other high-risk secrets until the design has undergone an independent security review. Prefer a dedicated audited password manager for critical credentials.
+- Browser clipboard access generally requires HTTPS or localhost. Do not use the vault on an untrusted device or browser extension environment.
 
-For backup while the server is stopped, copy the entire `data/` folder to encrypted storage. To safely back up while running, use SQLite's backup API rather than copying a potentially active database file.
+## SIP assumptions
 
-## Project files
-
-- `app.py` – backend and local HTTP server; creates SQLite tables on first run.
-- `static/index.html` – application structure and forms.
-- `static/style.css` – fully responsive desktop/mobile styling.
-- `static/app.js` – UI interactions, formatting and SIP calculation.
-- `static/favicon.svg` – icon.
-- `tests/test_app.py` – API tests.
-
-Data is stored locally; there are no third-party APIs or analytics calls.
------
-
-Next plan of Action
-1. Shared Password vault
-2. 
+The calculator assumes end-of-month contributions, a constant nominal annual return compounded monthly, and (for step-up SIP) an increase at the beginning of each investment year. It excludes taxes, fees, inflation and market volatility. Results are illustrative, not guaranteed.

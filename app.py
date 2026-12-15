@@ -26,7 +26,7 @@ ROOT = Path(__file__).resolve().parent
 STATIC = ROOT / 'static'
 DB_PATH = Path(os.environ.get('HOMELEDGER_DB', str(ROOT / 'data' / 'household.db'))).resolve()
 PBKDF2_ROUNDS = 260_000
-MAX_BODY = 20_000
+MAX_BODY = 200_000
 SESSION_DAYS = 7
 WRITE_LOCK = threading.RLock()
 FAIL_LOCK = threading.Lock()
@@ -67,6 +67,15 @@ def init_db():
           category TEXT NOT NULL, amount_paise INTEGER NOT NULL CHECK(amount_paise > 0),
           note TEXT NOT NULL DEFAULT '', created_by INTEGER NOT NULL REFERENCES users(id),
           created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+        );
+        CREATE TABLE IF NOT EXISTS vault_meta (
+          id INTEGER PRIMARY KEY CHECK(id=1), salt TEXT NOT NULL, verifier_iv TEXT NOT NULL,
+          verifier_ciphertext TEXT NOT NULL, created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+        );
+        CREATE TABLE IF NOT EXISTS vault_items (
+          id INTEGER PRIMARY KEY, iv TEXT NOT NULL, ciphertext TEXT NOT NULL,
+          created_by INTEGER NOT NULL REFERENCES users(id),
+          created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP, updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
         );
         CREATE INDEX IF NOT EXISTS tx_date_idx ON transactions(tx_date);
         CREATE INDEX IF NOT EXISTS tx_kind_date_idx ON transactions(kind,tx_date);
@@ -358,6 +367,59 @@ class App(BaseHTTPRequestHandler):
                     return self.error_json('Please log in.', 401)
                 if method != 'GET' and not hmac.compare_digest(self.headers.get('X-CSRF-Token', ''), user['csrf']):
                     return self.error_json('Session verification failed. Please refresh and log in.', 403)
+                # The vault API stores only browser-encrypted blobs. The server never
+                # receives a master key or plaintext credential fields.
+                if method == 'GET' and path == '/api/vault/status':
+                    meta = db.execute('SELECT salt,verifier_iv,verifier_ciphertext FROM vault_meta WHERE id=1').fetchone()
+                    return self.send_json({'configured': bool(meta), 'salt': meta['salt'] if meta else None,
+                        'verifier_iv': meta['verifier_iv'] if meta else None,
+                        'verifier_ciphertext': meta['verifier_ciphertext'] if meta else None,
+                        'count': db.execute('SELECT COUNT(*) FROM vault_items').fetchone()[0]})
+                if method == 'POST' and path == '/api/vault/setup':
+                    data = self.parse_body()
+                    salt = clean_text(data.get('salt'), 'Salt', 128)
+                    iv = clean_text(data.get('verifier_iv'), 'Verifier IV', 128)
+                    ciphertext = clean_text(data.get('verifier_ciphertext'), 'Verifier ciphertext', 512)
+                    if not re.fullmatch(r'[A-Za-z0-9_-]{20,64}', salt) or not re.fullmatch(r'[A-Za-z0-9_-]{12,32}', iv) or not re.fullmatch(r'[A-Za-z0-9_-]{40,256}', ciphertext):
+                        raise ValueError('Invalid vault encryption metadata.')
+                    if db.execute('SELECT 1 FROM vault_meta WHERE id=1').fetchone():
+                        return self.error_json('Vault is already initialized.', 409)
+                    db.execute('INSERT INTO vault_meta(id,salt,verifier_iv,verifier_ciphertext) VALUES(1,?,?,?)', (salt,iv,ciphertext))
+                    return self.send_json({'ok': True}, 201)
+                if method == 'GET' and path == '/api/vault/items':
+                    rows = db.execute('SELECT id,iv,ciphertext,created_at,updated_at FROM vault_items ORDER BY updated_at DESC,id DESC').fetchall()
+                    return self.send_json({'items':[dict(r) for r in rows]})
+                if method == 'POST' and path == '/api/vault/items':
+                    data = self.parse_body()
+                    iv = clean_text(data.get('iv'), 'Encryption IV', 64)
+                    ciphertext = clean_text(data.get('ciphertext'), 'Encrypted entry', 150000)
+                    if not re.fullmatch(r'[A-Za-z0-9_-]{12,32}', iv) or not re.fullmatch(r'[A-Za-z0-9_-]{16,150000}', ciphertext):
+                        raise ValueError('Invalid encrypted entry.')
+                    if not db.execute('SELECT 1 FROM vault_meta WHERE id=1').fetchone():
+                        return self.error_json('Initialize the vault first.', 409)
+                    cur = db.execute('INSERT INTO vault_items(iv,ciphertext,created_by) VALUES(?,?,?)', (iv,ciphertext,user['id']))
+                    return self.send_json({'id':cur.lastrowid}, 201)
+                match_vault = re.fullmatch(r'/api/vault/items/(\d+)', path)
+                if match_vault and method == 'PUT':
+                    data = self.parse_body()
+                    iv = clean_text(data.get('iv'), 'Encryption IV', 64)
+                    ciphertext = clean_text(data.get('ciphertext'), 'Encrypted entry', 150000)
+                    if not re.fullmatch(r'[A-Za-z0-9_-]{12,32}', iv) or not re.fullmatch(r'[A-Za-z0-9_-]{16,150000}', ciphertext):
+                        raise ValueError('Invalid encrypted entry.')
+                    cur = db.execute('UPDATE vault_items SET iv=?,ciphertext=?,updated_at=CURRENT_TIMESTAMP WHERE id=?', (iv,ciphertext,int(match_vault.group(1))))
+                    if not cur.rowcount: return self.error_json('Vault entry not found.',404)
+                    return self.send_json({'ok':True})
+                if match_vault and method == 'DELETE':
+                    cur = db.execute('DELETE FROM vault_items WHERE id=?',(int(match_vault.group(1)),))
+                    if not cur.rowcount: return self.error_json('Vault entry not found.',404)
+                    return self.send_json({'ok':True})
+                if method == 'POST' and path == '/api/vault/reset':
+                    data = self.parse_body()
+                    if data.get('confirmation') != 'DELETE VAULT PERMANENTLY':
+                        raise ValueError('Vault reset confirmation did not match.')
+                    db.execute('DELETE FROM vault_items')
+                    db.execute('DELETE FROM vault_meta')
+                    return self.send_json({'ok':True})
                 if method == 'GET' and path == '/api/me':
                     return self.send_json({'user': {'id': user['id'], 'name': user['display_name'], 'role': user['role']}, 'csrf': user['csrf']})
                 if method == 'POST' and path == '/api/logout':
